@@ -42,4 +42,15 @@ func TestOptions_Defaults(t *testing.T) {
 	cfg := &browserConfig{}
 	assert.Equal(t, 0, cfg.fingerprintSeed)
 	assert.Equal(t, "", cfg.proxy)
+	assert.False(t, cfg.blockMedia)
+}
+
+func TestBuildExtraFlags_MediaBlocking(t *testing.T) {
+	blocked := buildExtraFlags(true)
+	assert.Equal(t, "Chrome", blocked["fingerprint-brand"])
+	assert.Equal(t, "imagesEnabled=false", blocked["blink-settings"])
+	assert.Equal(t, "document-user-activation-required", blocked["autoplay-policy"])
+
+	unblocked := buildExtraFlags(false)
+	assert.Equal(t, map[string]string{"fingerprint-brand": "Chrome"}, unblocked)
 }

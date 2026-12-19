@@ -5,16 +5,58 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/go-rod/rod"
+	"github.com/go-rod/rod/lib/proto"
 	"github.com/sirupsen/logrus"
 	"github.com/xpzouying/headless_browser"
 	"github.com/xpzouying/xiaohongshu-mcp/cookies"
 )
+
+var blockedMediaURLPatterns = []string{
+	"*.jpg", "*.jpeg", "*.png", "*.gif", "*.webp", "*.avif", "*.heic", "*.bmp", "*.ico",
+	"*.mp4", "*.m3u8", "*.ts", "*.webm", "*.flv", "*.mov", "*.m4s", "*.mp3", "*.aac",
+	"*.woff", "*.woff2", "*.ttf", "*.otf",
+	"*sns-webpic-*.xhscdn.com*",
+	"*sns-img-*.xhscdn.com*",
+	"*sns-video-*.xhscdn.com*",
+	"*sns-avatar-*.xhscdn.com*",
+	"*sns-na-*.xhscdn.com*",
+	"*ci.xiaohongshu.com*",
+	"*spectrum.xhscdn.com*",
+	"*sns-*.rednotecdn.com*",
+	"*ci.rednotecdn.com*",
+	"*spectrum.rednotecdn.com*",
+}
+
+// Browser wraps headless_browser.Browser and optionally blocks media/image loading on new pages.
+type Browser struct {
+	*headless_browser.Browser
+	blockMedia bool
+}
+
+// NewPage creates a new page and applies media/image network blocking when enabled.
+func (b *Browser) NewPage() *rod.Page {
+	page := b.Browser.NewPage()
+	if !b.blockMedia {
+		return page
+	}
+	if err := (proto.NetworkEnable{}).Call(page); err != nil {
+		logrus.Warnf("failed to enable CDP network domain for media blocking: %v", err)
+		return page
+	}
+	if err := (proto.NetworkSetBlockedURLs{Urls: blockedMediaURLPatterns}).Call(page); err != nil {
+		logrus.Warnf("failed to set blocked media URLs: %v", err)
+	}
+	return page
+}
 
 type browserConfig struct {
 	// fingerprintSeed 固定指纹 seed；>0 时钉死，同账号每次同一套指纹。0 = 每次随机。
 	fingerprintSeed int
 	// proxy 代理地址；非空时启用。
 	proxy string
+	// blockMedia blocks images, videos, and fonts to prevent renderer RAM spikes.
+	blockMedia bool
 }
 
 type Option func(*browserConfig)
@@ -33,6 +75,24 @@ func WithFingerprintSeed(seed int) Option {
 	}
 }
 
+// WithBlockMedia overrides whether images and media are blocked in Chromium.
+func WithBlockMedia(enabled bool) Option {
+	return func(c *browserConfig) {
+		c.blockMedia = enabled
+	}
+}
+
+func buildExtraFlags(blockMedia bool) map[string]string {
+	extra := map[string]string{
+		"fingerprint-brand": "Chrome",
+	}
+	if blockMedia {
+		extra["blink-settings"] = "imagesEnabled=false"
+		extra["autoplay-policy"] = "document-user-activation-required"
+	}
+	return extra
+}
+
 // maskProxyCredentials masks username and password in proxy URL for safe logging.
 func maskProxyCredentials(proxyURL string) string {
 	u, err := url.Parse(proxyURL)
@@ -47,8 +107,8 @@ func maskProxyCredentials(proxyURL string) string {
 	return strings.Replace(proxyURL, u.User.String()+"@", cred+"@", 1)
 }
 
-func NewBrowser(headless bool, options ...Option) *headless_browser.Browser {
-	cfg := &browserConfig{}
+func NewBrowser(headless bool, options ...Option) *Browser {
+	cfg := &browserConfig{blockMedia: headless}
 	for _, opt := range options {
 		opt(cfg)
 	}
@@ -70,7 +130,7 @@ func NewBrowser(headless bool, options ...Option) *headless_browser.Browser {
 		headless_browser.WithLanguage("zh-CN"), // 面向小红书
 		// 品牌报 Chrome。
 		// 注：hardware-concurrency 不设，交给 seed 派生。
-		headless_browser.WithExtraFlags(map[string]string{"fingerprint-brand": "Chrome"}),
+		headless_browser.WithExtraFlags(buildExtraFlags(cfg.blockMedia)),
 	}
 	opts = append(opts, headless_browser.WithChromeBinPath(binPath))
 
@@ -97,5 +157,8 @@ func NewBrowser(headless bool, options ...Option) *headless_browser.Browser {
 		logrus.Warnf("failed to load cookies: %v", err)
 	}
 
-	return headless_browser.New(opts...)
+	return &Browser{
+		Browser:    headless_browser.New(opts...),
+		blockMedia: cfg.blockMedia,
+	}
 }
